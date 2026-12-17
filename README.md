@@ -63,11 +63,13 @@ In CI, on each push and pull request, in steps of one job on ubuntu-24.04 x86-64
 4. librandombytes 20240318 and libcpucycles 20260901 are built and installed from their release tarballs,
    pinned by SHA-256;
 5. the release is built and installed with its `./configure --no-trim` and `make`:
-   with `--no-trim`, every implementation that compiles is included in the library and tested (`doc/internals.md`);
-6. `ntruprime-test` is run, as in `doc/test.md` of the release; the step fails unless its last line is
-   `all tests succeeded`, and unless each implementation of `simplex_libntruprime` was tested with clang and gcc;
-7. `ntruprime-test` is run under valgrind for each implementation of `simplex_libntruprime`,
-   as the data-flow tests of `doc/test.md`;
+   with `--no-trim`, every implementation that compiles stays in the library (`doc/internals.md`, "Trimming"),
+   those of `simplex_libntruprime` included;
+6. `ntruprime-test <operation> <primitive> <implementation>` is run for each implementation of `simplex_libntruprime`,
+   narrowed by its arguments as in `ntruprime-fulltest` (`doc/test.md` of the release);
+   the step fails unless each run exits 0 with the last line `all tests succeeded`,
+   and unless each implementation was tested with clang and gcc;
+7. the same runs are repeated under valgrind, as the data-flow tests of `doc/test.md`;
 8. `simplex_libntruprime` is compared with the files that the build wrote, byte for byte:
    - the files of each implementation, with those of `build/0/<operation>/<primitive>/<implementation>/<compiler>`;
    - `crypto_<operation>_<primitive>.h`, with those of `build/0/include-build`,

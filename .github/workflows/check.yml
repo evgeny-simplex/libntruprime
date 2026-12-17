@@ -31,6 +31,15 @@ jobs:
           git status --porcelain --untracked-files=all -- simplex_libntruprime
           test -z "$(git status --porcelain --untracked-files=all -- simplex_libntruprime)"
 
+      - name: List the implementations of simplex_libntruprime
+        if: ${{ !cancelled() }}
+        run: |
+          for dir in simplex_libntruprime/*/; do
+            impl=$(basename "$dir")
+            rest=${impl#*_}
+            echo "${impl%%_*} ${rest%%_*} ${rest#*_}"
+          done | tee "$RUNNER_TEMP/implementations"
+
       - name: Install valgrind and python3-capstone
         if: ${{ !cancelled() }}
         run: |
@@ -66,49 +75,42 @@ jobs:
           ./configure --prefix="$RUNNER_TEMP/prefix" --no-trim
           make -j"$(nproc)" install
 
-      - name: Run ntruprime-test
+      - name: Run ntruprime-test for each implementation of simplex_libntruprime
         if: ${{ !cancelled() }}
-        timeout-minutes: 90
+        timeout-minutes: 60
         run: |
-          if ! ntruprime-test > "$RUNNER_TEMP/ntruprime-test.log"; then
-            tail -n 50 "$RUNNER_TEMP/ntruprime-test.log"
-            exit 1
-          fi
-          tail -n 1 "$RUNNER_TEMP/ntruprime-test.log"
-          test "$(tail -n 1 "$RUNNER_TEMP/ntruprime-test.log")" = "all tests succeeded"
+          xargs -P "$(nproc)" -L 1 sh -c 'ntruprime-test "$@" > "$RUNNER_TEMP/test-$1_$2_$3.log" 2>&1
+            echo $? > "$RUNNER_TEMP/test-$1_$2_$3.exit"' sh < "$RUNNER_TEMP/implementations"
           status=0
-          for dir in simplex_libntruprime/*/; do
-            impl=$(basename "$dir")
-            o=${impl%%_*}
-            rest=${impl#*_}
-            p=${rest%%_*}
-            i=${rest#*_}
-            compilers=$(sed -n "s/^${o}_${p} [0-9][0-9]* implementation ${i} compiler \([a-z]*\) .*/\1/p" \
-              "$RUNNER_TEMP/ntruprime-test.log" | sort -u | tr '\n' ' ')
-            echo "$o $p $i tested with: $compilers"
-            [ "$compilers" = "clang gcc " ] || status=1
-          done
+          while read -r o p i; do
+            log="$RUNNER_TEMP/test-${o}_${p}_${i}.log"
+            compilers=$(sed -n "s/^${o}_${p} [0-9][0-9]* implementation ${i} compiler \([a-z]*\) .*/\1/p" "$log" \
+              | sort -u | tr '\n' ' ')
+            echo "$o $p $i: exit $(cat "${log%.log}.exit"), $(tail -n 1 "$log"), tested with $compilers"
+            if [ "$(cat "${log%.log}.exit")" != 0 ] || [ "$(tail -n 1 "$log")" != "all tests succeeded" ] \
+              || [ "$compilers" != "clang gcc " ]; then
+              tail -n 20 "$log"
+              status=1
+            fi
+          done < "$RUNNER_TEMP/implementations"
           exit $status
 
-      - name: Run ntruprime-test under valgrind for the implementations of simplex_libntruprime
+      - name: Run ntruprime-test under valgrind for each implementation of simplex_libntruprime
         if: ${{ !cancelled() }}
         timeout-minutes: 90
         run: |
+          xargs -P "$(nproc)" -L 1 sh -c 'env valgrind_multiplier=1 valgrind -q --error-exitcode=99 \
+            ntruprime-test "$@" > "$RUNNER_TEMP/valgrind-$1_$2_$3.log" 2>&1
+            echo $? > "$RUNNER_TEMP/valgrind-$1_$2_$3.exit"' sh < "$RUNNER_TEMP/implementations"
           status=0
-          for dir in simplex_libntruprime/*/; do
-            impl=$(basename "$dir")
-            o=${impl%%_*}
-            rest=${impl#*_}
-            p=${rest%%_*}
-            i=${rest#*_}
-            log="$RUNNER_TEMP/valgrind-$impl.log"
-            if env valgrind_multiplier=1 valgrind -q --error-exitcode=99 ntruprime-test "$o" "$p" "$i" > "$log" 2>&1; then
-              echo "$o $p $i: $(grep '^valgrind ' "$log"), $(tail -n 1 "$log")"
-            else
+          while read -r o p i; do
+            log="$RUNNER_TEMP/valgrind-${o}_${p}_${i}.log"
+            echo "$o $p $i: exit $(cat "${log%.log}.exit"), $(grep '^valgrind ' "$log"), $(tail -n 1 "$log")"
+            if [ "$(cat "${log%.log}.exit")" != 0 ] || [ "$(tail -n 1 "$log")" != "all tests succeeded" ]; then
               tail -n 50 "$log"
               status=1
             fi
-          done
+          done < "$RUNNER_TEMP/implementations"
           exit $status
 
       - name: Compare simplex_libntruprime with the files written by the build
@@ -116,33 +118,29 @@ jobs:
         run: |
           build="$RUNNER_TEMP/libntruprime/build/0"
           status=0
-          for dir in simplex_libntruprime/*/; do
-            impl=$(basename "$dir")
-            o=${impl%%_*}
-            rest=${impl#*_}
-            p=${rest%%_*}
-            i=${rest#*_}
+          while read -r o p i; do
+            dir="simplex_libntruprime/${o}_${p}_${i}"
             for compilerdir in "$build/$o/$p/$i"/C*; do
-              for file in "$dir"*; do
+              for file in "$dir"/*; do
                 cmp "$file" "$compilerdir/$(basename "$file")" || status=1
               done
               for file in "$compilerdir"/*.c "$compilerdir"/*.h; do
                 name=$(basename "$file")
-                if [ "$impl/$name" = kem_sntrup761_factored/crypto_kem.h ]; then
-                  echo "not compared: $compilerdir/crypto_kem.h, simplexmq declares the KEM functions static"
-                elif [ ! -e "$dir$name" ]; then
-                  echo "missing: $dir$name"
+                if [ "$o/$name" = kem/crypto_kem.h ]; then
+                  echo "not compared: $compilerdir/crypto_kem.h, the KEM functions are declared static in simplexmq"
+                elif [ ! -e "$dir/$name" ]; then
+                  echo "missing: $dir/$name"
                   status=1
                 fi
               done
               echo "compared: $dir with $compilerdir"
             done
-          done
+          done < "$RUNNER_TEMP/implementations"
           for header in simplex_libntruprime/crypto_*.h; do
             sed 's/simplex_libntruprime_/ntruprime_/g' "$header" | cmp - "$build/include-build/$(basename "$header")" || status=1
-            echo "compared: $header with $build/include-build/$(basename "$header"), prefix simplex_libntruprime_ as ntruprime_"
+            echo "compared: $header with $build/include-build, simplex_libntruprime_ read as ntruprime_"
           done
           for wrapper in simplex_libntruprime/*.c; do
-            echo "not compared: $wrapper, its CRYPTO_NAMESPACE is on the compiler command line in the build"
+            echo "not compared: $wrapper, CRYPTO_NAMESPACE is defined on the compiler command line in the build"
           done
           exit $status
