@@ -5,74 +5,23 @@ on:
 
 jobs:
   probe:
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     defaults:
       run:
         shell: bash
     steps:
-      - name: Runner
+      - name: CPU and a linux/arm/v7 container
         run: |
-          uname -a
-          nproc
-          lscpu | head -n 30
-          ls /proc/sys/fs/binfmt_misc/ || true
-          for c in gcc clang valgrind python3 docker; do echo "$c: $(command -v $c) $($c --version 2>&1 | head -n 1)"; done
-          python3 -c 'import capstone' 2>&1 || true
-          python3 -c 'import platform; print(platform.machine())'
-
-      - name: linux/386 container without qemu
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          docker run --rm --platform linux/386 debian:bookworm bash -ec '
-            uname -m
-            dpkg --print-architecture
-            linux32 uname -m
-            apt-get update -qq
-            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
-            python3 -c "import platform; print(platform.machine())"
-            linux32 python3 -c "import platform; print(platform.machine())"
-            gcc --version | head -n 1
-            clang --version | head -n 2
-            echo "int main(void){return 0;}" > /tmp/t.c
-            gcc -o /tmp/t /tmp/t.c
-            valgrind -q /tmp/t && echo "valgrind ok"
-          '
-
-      - name: linux/arm/v7 container without qemu
-        if: matrix.runner == 'ubuntu-24.04-arm'
-        run: |
-          docker run --rm --platform linux/arm/v7 debian:bookworm bash -ec '
-            uname -m
-            dpkg --print-architecture
-            apt-get update -qq
-            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
-            python3 -c "import platform; print(platform.machine())"
-            gcc --version | head -n 1
-            clang --version | head -n 2
-            echo gcc; gcc -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
-            echo clang; clang -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
-            echo "int main(void){return 0;}" > /tmp/t.c
-            gcc -o /tmp/t /tmp/t.c
-            valgrind -q /tmp/t && echo "valgrind ok"
-          '
-
-      - name: linux/arm/v7 container with qemu-user-static
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -qq -y --no-install-recommends qemu-user-static
-          docker run --rm --platform linux/arm/v7 debian:bookworm bash -ec '
-            uname -m
-            apt-get update -qq
-            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
-            python3 -c "import platform; print(platform.machine())"
-            echo gcc; gcc -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
-            echo clang; clang -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
-            echo "int main(void){return 0;}" > /tmp/t.c
-            gcc -o /tmp/t /tmp/t.c
-            timeout 600 valgrind -q /tmp/t && echo "valgrind ok"
-          '
+          lscpu | grep -E '^(Architecture|CPU op-mode|Vendor ID|Model name|Flags)'
+          grep -E '^(Hosted|Region|Worker)' "$RUNNER_TEMP/../../_diag/"*.log 2> /dev/null | head -n 3 || true
+          docker run -d --name armv7 --platform linux/arm/v7 debian:bookworm sleep infinity
+          sleep 2
+          echo "running: $(docker inspect -f '{{.State.Running}}' armv7)"
+          echo "exit code and error: $(docker inspect -f '{{.State.ExitCode}} {{.State.Error}}' armv7)"
+          echo "logs:"
+          docker logs armv7
+          echo "uname in the container: $(docker exec armv7 uname -m 2>&1)"
