@@ -66,6 +66,9 @@ In the containers, Python's `platform.machine()`, from which the configure scrip
 returns the kernel's, x86_64 or aarch64: so in steps 4 and 5, `--host=x86` and `--host=arm32` are passed to them.
 On armv7, Debian's gcc compiles Thumb code and its clang Arm code:
 the inline assembly of cryptoint for 32-bit Arm is tested with clang, its C code with gcc.
+Some arm64 runners have CPUs without 32-bit mode, as Neoverse-V3: a linux/arm/v7 process exits there with
+`exec format error`. On them, the container is run under qemu-user-static, a warning is shown, and step 7 is skipped,
+as valgrind exits under qemu-user with "I failed to allocate space for the application's stack".
 
 1. the tarball of SOURCE is downloaded, its SHA-256 is checked,
    and its extraction is compared with the release folder by `diff -r --no-dereference`;

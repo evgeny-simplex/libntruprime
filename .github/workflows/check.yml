@@ -27,16 +27,23 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Start a debian:bookworm container
+        id: container
         if: matrix.container
         shell: bash
         run: |
-          lscpu | grep -E '^(Architecture|CPU op-mode|Vendor ID|Model name|Flags)'
+          lscpu | grep -E '^(Architecture|CPU op-mode|Model name)'
           docker run -d --name debian --platform ${{ matrix.container }} -v /home/runner/work:/home/runner/work debian:bookworm sleep infinity
           sleep 2
           if [ "$(docker inspect -f '{{.State.Running}}' debian)" != true ]; then
             docker logs debian
-            docker inspect -f '{{.State.ExitCode}} {{.State.Error}}' debian
-            exit 1
+            echo "::warning::This CPU runs no ${{ matrix.container }} code: the container is run under qemu-user-static, and valgrind is skipped"
+            docker rm debian
+            sudo apt-get update -qq
+            sudo apt-get install -qq -y --no-install-recommends qemu-user-static
+            printf '%s' ':qemu-arm:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-arm-static:F' \
+              | sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
+            docker run -d --name debian --platform ${{ matrix.container }} -v /home/runner/work:/home/runner/work debian:bookworm sleep infinity
+            echo "valgrind=false" >> "$GITHUB_OUTPUT"
           fi
           docker exec debian bash -ec '
             apt-get update -qq
@@ -125,7 +132,7 @@ jobs:
           exit $status
 
       - name: Run ntruprime-test under valgrind for each implementation of simplex_libntruprime
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.container.outputs.valgrind != 'false' }}
         timeout-minutes: 90
         run: |
           xargs -P "$(nproc)" -L 1 sh -c 'env valgrind_multiplier=1 valgrind -q --error-exitcode=99 \
