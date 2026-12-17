@@ -26,7 +26,7 @@ jobs:
       - name: Clone project
         uses: actions/checkout@v4
 
-      - name: Start a debian:bookworm container for ${{ matrix.container }}
+      - name: Start a debian:bookworm container
         if: matrix.container
         shell: bash
         run: |

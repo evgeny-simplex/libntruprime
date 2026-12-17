@@ -53,12 +53,24 @@ git rev-parse HEAD:libntruprime-20260717
 
 ## Checks
 
-In CI, on each push and pull request, in steps of one job on ubuntu-24.04 x86-64:
+In CI, on each push and pull request, in steps of one job per platform:
+
+| Platform | Runner | Steps |
+|---|---|---|
+| x86-64 | ubuntu-24.04 | on the runner |
+| aarch64 | ubuntu-24.04-arm | on the runner |
+| i686 | ubuntu-24.04 | in a debian:bookworm container for linux/386 |
+| armv7 | ubuntu-24.04-arm | in a debian:bookworm container for linux/arm/v7, executed natively by the runner's CPU |
+
+In the containers, Python's `platform.machine()`, from which the configure scripts guess the architecture,
+returns the kernel's, x86_64 or aarch64: so in steps 4 and 5, `--host=x86` and `--host=arm32` are passed to them.
+On armv7, Debian's gcc compiles Thumb code and its clang Arm code:
+the inline assembly of cryptoint for 32-bit Arm is tested with clang, its C code with gcc.
 
 1. the tarball of SOURCE is downloaded, its SHA-256 is checked,
    and its extraction is compared with the release folder by `diff -r --no-dereference`;
 2. generate.py is run, and the step fails when git shows a changed, new or deleted file in `simplex_libntruprime`;
-3. valgrind and python3-capstone are installed from Ubuntu's archive,
+3. valgrind and python3-capstone are installed from the archive of Ubuntu on the runners, of Debian in the containers,
    the prerequisites of the build in `doc/install.md` of the release;
 4. librandombytes 20240318 and libcpucycles 20260901 are built and installed from their release tarballs,
    pinned by SHA-256;
