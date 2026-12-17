@@ -1,0 +1,148 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Compare libntruprime-20260717 with the tarball of SOURCE
+        run: |
+          { read -r url; read -r sha256; } < SOURCE
+          release=$(basename "$url" .tar.gz)
+          curl -fsSL -o "$RUNNER_TEMP/$release.tar.gz" "$url"
+          echo "$sha256  $RUNNER_TEMP/$release.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/tarball"
+          tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP/tarball"
+          diff -r --no-dereference "$RUNNER_TEMP/tarball/$release" "$release"
+
+      - name: Regenerate simplex_libntruprime
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I generate.py
+          git status --porcelain --untracked-files=all -- simplex_libntruprime
+          test -z "$(git status --porcelain --untracked-files=all -- simplex_libntruprime)"
+
+      - name: Install valgrind and python3-capstone
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-install-recommends valgrind python3-capstone
+
+      - name: Build and install librandombytes and libcpucycles from their release tarballs
+        if: ${{ !cancelled() }}
+        run: |
+          prefix="$RUNNER_TEMP/prefix"
+          for package in \
+            "https://randombytes.cr.yp.to/librandombytes-20240318.tar.gz fae6fb839096e54ce8abb6dc8ae46ed67b02034474e83cbda088eddd2e584641" \
+            "https://cpucycles.cr.yp.to/libcpucycles-20260901.tar.gz c914c7275952ed00bb188e1170409c83b61abfd0b828cdb2b5a87275be43344e"; do
+            set -- $package
+            name=$(basename "$1" .tar.gz)
+            curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" "$1"
+            echo "$2  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c
+            tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+            (cd "$RUNNER_TEMP/$name" && ./configure --prefix="$prefix" && make -j"$(nproc)" install)
+          done
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          {
+            echo "LD_LIBRARY_PATH=$prefix/lib"
+            echo "LIBRARY_PATH=$prefix/lib"
+            echo "CPATH=$prefix/include"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and install libntruprime-20260717 with its configure and make, all implementations included
+        if: ${{ !cancelled() }}
+        run: |
+          cp -a libntruprime-20260717 "$RUNNER_TEMP/libntruprime"
+          cd "$RUNNER_TEMP/libntruprime"
+          ./configure --prefix="$RUNNER_TEMP/prefix" --no-trim
+          make -j"$(nproc)" install
+
+      - name: Run ntruprime-test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          if ! ntruprime-test > "$RUNNER_TEMP/ntruprime-test.log"; then
+            tail -n 50 "$RUNNER_TEMP/ntruprime-test.log"
+            exit 1
+          fi
+          tail -n 1 "$RUNNER_TEMP/ntruprime-test.log"
+          test "$(tail -n 1 "$RUNNER_TEMP/ntruprime-test.log")" = "all tests succeeded"
+          status=0
+          for dir in simplex_libntruprime/*/; do
+            impl=$(basename "$dir")
+            o=${impl%%_*}
+            rest=${impl#*_}
+            p=${rest%%_*}
+            i=${rest#*_}
+            compilers=$(sed -n "s/^${o}_${p} [0-9][0-9]* implementation ${i} compiler \([a-z]*\) .*/\1/p" \
+              "$RUNNER_TEMP/ntruprime-test.log" | sort -u | tr '\n' ' ')
+            echo "$o $p $i tested with: $compilers"
+            [ "$compilers" = "clang gcc " ] || status=1
+          done
+          exit $status
+
+      - name: Run ntruprime-test under valgrind for the implementations of simplex_libntruprime
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          status=0
+          for dir in simplex_libntruprime/*/; do
+            impl=$(basename "$dir")
+            o=${impl%%_*}
+            rest=${impl#*_}
+            p=${rest%%_*}
+            i=${rest#*_}
+            log="$RUNNER_TEMP/valgrind-$impl.log"
+            if env valgrind_multiplier=1 valgrind -q --error-exitcode=99 ntruprime-test "$o" "$p" "$i" > "$log" 2>&1; then
+              echo "$o $p $i: $(grep '^valgrind ' "$log"), $(tail -n 1 "$log")"
+            else
+              tail -n 50 "$log"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Compare simplex_libntruprime with the files written by the build
+        if: ${{ !cancelled() }}
+        run: |
+          build="$RUNNER_TEMP/libntruprime/build/0"
+          status=0
+          for dir in simplex_libntruprime/*/; do
+            impl=$(basename "$dir")
+            o=${impl%%_*}
+            rest=${impl#*_}
+            p=${rest%%_*}
+            i=${rest#*_}
+            for compilerdir in "$build/$o/$p/$i"/C*; do
+              for file in "$dir"*; do
+                cmp "$file" "$compilerdir/$(basename "$file")" || status=1
+              done
+              for file in "$compilerdir"/*.c "$compilerdir"/*.h; do
+                name=$(basename "$file")
+                if [ "$impl/$name" = kem_sntrup761_factored/crypto_kem.h ]; then
+                  echo "not compared: $compilerdir/crypto_kem.h, simplexmq declares the KEM functions static"
+                elif [ ! -e "$dir$name" ]; then
+                  echo "missing: $dir$name"
+                  status=1
+                fi
+              done
+              echo "compared: $dir with $compilerdir"
+            done
+          done
+          for header in simplex_libntruprime/crypto_*.h; do
+            sed 's/simplex_libntruprime_/ntruprime_/g' "$header" | cmp - "$build/include-build/$(basename "$header")" || status=1
+            echo "compared: $header with $build/include-build/$(basename "$header"), prefix simplex_libntruprime_ as ntruprime_"
+          done
+          for wrapper in simplex_libntruprime/*.c; do
+            echo "not compared: $wrapper, its CRYPTO_NAMESPACE is on the compiler command line in the build"
+          done
+          exit $status
