@@ -30,7 +30,14 @@ jobs:
         if: matrix.container
         shell: bash
         run: |
+          lscpu | grep -E '^(Architecture|CPU op-mode|Vendor ID|Model name|Flags)'
           docker run -d --name debian --platform ${{ matrix.container }} -v /home/runner/work:/home/runner/work debian:bookworm sleep infinity
+          sleep 2
+          if [ "$(docker inspect -f '{{.State.Running}}' debian)" != true ]; then
+            docker logs debian
+            docker inspect -f '{{.State.ExitCode}} {{.State.Error}}' debian
+            exit 1
+          fi
           docker exec debian bash -ec '
             apt-get update -qq
             apt-get install -qq -y --no-install-recommends ca-certificates curl git make gcc clang libc6-dev libssl-dev python3 sudo > /dev/null
