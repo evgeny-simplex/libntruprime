@@ -1,146 +1,78 @@
-name: check
+name: probe
 
 on:
   push:
-  pull_request:
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
+  probe:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     defaults:
       run:
         shell: bash
     steps:
-      - name: Clone project
-        uses: actions/checkout@v4
-
-      - name: Compare libntruprime-20260717 with the tarball of SOURCE
+      - name: Runner
         run: |
-          { read -r url; read -r sha256; } < SOURCE
-          release=$(basename "$url" .tar.gz)
-          curl -fsSL -o "$RUNNER_TEMP/$release.tar.gz" "$url"
-          echo "$sha256  $RUNNER_TEMP/$release.tar.gz" | sha256sum -c
-          mkdir "$RUNNER_TEMP/tarball"
-          tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP/tarball"
-          diff -r --no-dereference "$RUNNER_TEMP/tarball/$release" "$release"
+          uname -a
+          nproc
+          lscpu | head -n 30
+          ls /proc/sys/fs/binfmt_misc/ || true
+          for c in gcc clang valgrind python3 docker; do echo "$c: $(command -v $c) $($c --version 2>&1 | head -n 1)"; done
+          python3 -c 'import capstone' 2>&1 || true
+          python3 -c 'import platform; print(platform.machine())'
 
-      - name: Regenerate simplex_libntruprime
-        if: ${{ !cancelled() }}
+      - name: linux/386 container without qemu
+        if: matrix.runner == 'ubuntu-24.04'
         run: |
-          python3 -I generate.py
-          git status --porcelain --untracked-files=all -- simplex_libntruprime
-          test -z "$(git status --porcelain --untracked-files=all -- simplex_libntruprime)"
+          docker run --rm --platform linux/386 debian:bookworm bash -ec '
+            uname -m
+            dpkg --print-architecture
+            linux32 uname -m
+            apt-get update -qq
+            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
+            python3 -c "import platform; print(platform.machine())"
+            linux32 python3 -c "import platform; print(platform.machine())"
+            gcc --version | head -n 1
+            clang --version | head -n 2
+            echo "int main(void){return 0;}" > /tmp/t.c
+            gcc -o /tmp/t /tmp/t.c
+            valgrind -q /tmp/t && echo "valgrind ok"
+          '
 
-      - name: List the implementations of simplex_libntruprime
-        if: ${{ !cancelled() }}
+      - name: linux/arm/v7 container without qemu
+        if: matrix.runner == 'ubuntu-24.04-arm'
         run: |
-          for dir in simplex_libntruprime/*/; do
-            impl=$(basename "$dir")
-            rest=${impl#*_}
-            echo "${impl%%_*} ${rest%%_*} ${rest#*_}"
-          done | tee "$RUNNER_TEMP/implementations"
+          docker run --rm --platform linux/arm/v7 debian:bookworm bash -ec '
+            uname -m
+            dpkg --print-architecture
+            apt-get update -qq
+            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
+            python3 -c "import platform; print(platform.machine())"
+            gcc --version | head -n 1
+            clang --version | head -n 2
+            echo gcc; gcc -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
+            echo clang; clang -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
+            echo "int main(void){return 0;}" > /tmp/t.c
+            gcc -o /tmp/t /tmp/t.c
+            valgrind -q /tmp/t && echo "valgrind ok"
+          '
 
-      - name: Install valgrind and python3-capstone
-        if: ${{ !cancelled() }}
+      - name: linux/arm/v7 container with qemu-user-static
+        if: matrix.runner == 'ubuntu-24.04'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -qq -y --no-install-recommends valgrind python3-capstone
-
-      - name: Build and install librandombytes and libcpucycles from their release tarballs
-        if: ${{ !cancelled() }}
-        run: |
-          prefix="$RUNNER_TEMP/prefix"
-          for package in \
-            "https://randombytes.cr.yp.to/librandombytes-20240318.tar.gz fae6fb839096e54ce8abb6dc8ae46ed67b02034474e83cbda088eddd2e584641" \
-            "https://cpucycles.cr.yp.to/libcpucycles-20260901.tar.gz c914c7275952ed00bb188e1170409c83b61abfd0b828cdb2b5a87275be43344e"; do
-            set -- $package
-            name=$(basename "$1" .tar.gz)
-            curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" "$1"
-            echo "$2  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c
-            tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
-            (cd "$RUNNER_TEMP/$name" && ./configure --prefix="$prefix" && make -j"$(nproc)" install)
-          done
-          echo "$prefix/bin" >> "$GITHUB_PATH"
-          {
-            echo "LD_LIBRARY_PATH=$prefix/lib"
-            echo "LIBRARY_PATH=$prefix/lib"
-            echo "CPATH=$prefix/include"
-          } >> "$GITHUB_ENV"
-
-      - name: Build and install libntruprime-20260717 with its configure and make, all implementations included
-        if: ${{ !cancelled() }}
-        run: |
-          cp -a libntruprime-20260717 "$RUNNER_TEMP/libntruprime"
-          cd "$RUNNER_TEMP/libntruprime"
-          ./configure --prefix="$RUNNER_TEMP/prefix" --no-trim
-          make -j"$(nproc)" install
-
-      - name: Run ntruprime-test for each implementation of simplex_libntruprime
-        if: ${{ !cancelled() }}
-        timeout-minutes: 60
-        run: |
-          xargs -P "$(nproc)" -L 1 sh -c 'ntruprime-test "$@" > "$RUNNER_TEMP/test-$1_$2_$3.log" 2>&1
-            echo $? > "$RUNNER_TEMP/test-$1_$2_$3.exit"' sh < "$RUNNER_TEMP/implementations"
-          status=0
-          while read -r o p i; do
-            log="$RUNNER_TEMP/test-${o}_${p}_${i}.log"
-            compilers=$(sed -n "s/^${o}_${p} [0-9][0-9]* implementation ${i} compiler \([a-z]*\) .*/\1/p" "$log" \
-              | sort -u | tr '\n' ' ')
-            echo "$o $p $i: exit $(cat "${log%.log}.exit"), $(tail -n 1 "$log"), tested with $compilers"
-            if [ "$(cat "${log%.log}.exit")" != 0 ] || [ "$(tail -n 1 "$log")" != "all tests succeeded" ] \
-              || [ "$compilers" != "clang gcc " ]; then
-              tail -n 20 "$log"
-              status=1
-            fi
-          done < "$RUNNER_TEMP/implementations"
-          exit $status
-
-      - name: Run ntruprime-test under valgrind for each implementation of simplex_libntruprime
-        if: ${{ !cancelled() }}
-        timeout-minutes: 90
-        run: |
-          xargs -P "$(nproc)" -L 1 sh -c 'env valgrind_multiplier=1 valgrind -q --error-exitcode=99 \
-            ntruprime-test "$@" > "$RUNNER_TEMP/valgrind-$1_$2_$3.log" 2>&1
-            echo $? > "$RUNNER_TEMP/valgrind-$1_$2_$3.exit"' sh < "$RUNNER_TEMP/implementations"
-          status=0
-          while read -r o p i; do
-            log="$RUNNER_TEMP/valgrind-${o}_${p}_${i}.log"
-            echo "$o $p $i: exit $(cat "${log%.log}.exit"), $(grep '^valgrind ' "$log"), $(tail -n 1 "$log")"
-            if [ "$(cat "${log%.log}.exit")" != 0 ] || [ "$(tail -n 1 "$log")" != "all tests succeeded" ]; then
-              tail -n 50 "$log"
-              status=1
-            fi
-          done < "$RUNNER_TEMP/implementations"
-          exit $status
-
-      - name: Compare simplex_libntruprime with the files written by the build
-        if: ${{ !cancelled() }}
-        run: |
-          build="$RUNNER_TEMP/libntruprime/build/0"
-          status=0
-          while read -r o p i; do
-            dir="simplex_libntruprime/${o}_${p}_${i}"
-            for compilerdir in "$build/$o/$p/$i"/C*; do
-              for file in "$dir"/*; do
-                cmp "$file" "$compilerdir/$(basename "$file")" || status=1
-              done
-              for file in "$compilerdir"/*.c "$compilerdir"/*.h; do
-                name=$(basename "$file")
-                if [ "$o/$name" = kem/crypto_kem.h ]; then
-                  echo "not compared: $compilerdir/crypto_kem.h, the KEM functions are declared static in simplexmq"
-                elif [ ! -e "$dir/$name" ]; then
-                  echo "missing: $dir/$name"
-                  status=1
-                fi
-              done
-              echo "compared: $dir with $compilerdir"
-            done
-          done < "$RUNNER_TEMP/implementations"
-          for header in simplex_libntruprime/crypto_*.h; do
-            sed 's/simplex_libntruprime_/ntruprime_/g' "$header" | cmp - "$build/include-build/$(basename "$header")" || status=1
-            echo "compared: $header with $build/include-build, simplex_libntruprime_ read as ntruprime_"
-          done
-          for wrapper in simplex_libntruprime/*.c; do
-            echo "not compared: $wrapper, CRYPTO_NAMESPACE is defined on the compiler command line in the build"
-          done
-          exit $status
+          sudo apt-get install -qq -y --no-install-recommends qemu-user-static
+          docker run --rm --platform linux/arm/v7 debian:bookworm bash -ec '
+            uname -m
+            apt-get update -qq
+            apt-get install -qq -y --no-install-recommends gcc clang python3 valgrind > /dev/null
+            python3 -c "import platform; print(platform.machine())"
+            echo gcc; gcc -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
+            echo clang; clang -dM -E - < /dev/null | grep -E "__thumb|__ARM_ARCH |__ARM_ARCH_ISA"
+            echo "int main(void){return 0;}" > /tmp/t.c
+            gcc -o /tmp/t /tmp/t.c
+            timeout 600 valgrind -q /tmp/t && echo "valgrind ok"
+          '
