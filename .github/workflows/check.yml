@@ -33,7 +33,7 @@ jobs:
           docker run -d --name debian --platform ${{ matrix.container }} -v /home/runner/work:/home/runner/work debian:bookworm sleep infinity
           docker exec debian bash -ec '
             apt-get update -qq
-            apt-get install -qq -y --no-install-recommends ca-certificates curl git make gcc clang libc6-dev python3 sudo > /dev/null
+            apt-get install -qq -y --no-install-recommends ca-certificates curl git make gcc clang libc6-dev libssl-dev python3 sudo > /dev/null
             git config --global --add safe.directory "*"'
 
       - name: Compare libntruprime-20260717 with the tarball of SOURCE
