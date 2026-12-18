@@ -35,7 +35,8 @@ jobs:
           docker run -d --name debian --platform ${{ matrix.container }} -v /home/runner/work:/home/runner/work debian:bookworm sleep infinity
           sleep 2
           if [ "$(docker inspect -f '{{.State.Running}}' debian)" != true ]; then
-            docker logs debian
+            docker logs debian 2>&1 | tee "$RUNNER_TEMP/container.log"
+            grep -q 'exec format error' "$RUNNER_TEMP/container.log"
             echo "::warning::This CPU runs no ${{ matrix.container }} code: the container is run under qemu-user-static, and valgrind is skipped"
             docker rm debian
             sudo apt-get update -qq

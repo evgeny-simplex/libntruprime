@@ -60,7 +60,7 @@ In CI, on each push and pull request, in steps of one job per platform:
 | x86-64 | ubuntu-24.04 | on the runner |
 | aarch64 | ubuntu-24.04-arm | on the runner |
 | i686 | ubuntu-24.04 | in a debian:bookworm container for linux/386 |
-| armv7 | ubuntu-24.04-arm | in a debian:bookworm container for linux/arm/v7, executed natively by the runner's CPU |
+| armv7 | ubuntu-24.04-arm | in a debian:bookworm container for linux/arm/v7, executed natively by the runner's CPU, or under qemu-user-static on CPUs without 32-bit mode |
 
 In the containers, Python's `platform.machine()`, from which the configure scripts guess the architecture,
 returns the kernel's, x86_64 or aarch64: so in steps 4 and 5, `--host=x86` and `--host=arm32` are passed to them.
